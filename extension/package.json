@@ -1,0 +1,124 @@
+{
+  "name": "syncui-vscode",
+  "displayName": "SyncUI 远程同步",
+  "description": "通过 SSH 对比并同步工作区与远程目录：差异窗口、快速同步、保存即上传",
+  "version": "0.2.6",
+  "publisher": "syncui",
+  "license": "MIT",
+  "private": true,
+  "engines": {
+    "vscode": "^1.85.0"
+  },
+  "os": [
+    "linux"
+  ],
+  "cpu": [
+    "x64"
+  ],
+  "categories": [
+    "Other"
+  ],
+  "main": "./dist/extension.js",
+  "activationEvents": [
+    "workspaceContains:.vscode/syncui.json"
+  ],
+  "contributes": {
+    "commands": [
+      {
+        "command": "syncui.openPanel",
+        "title": "打开对比窗口",
+        "category": "SyncUI",
+        "icon": "$(diff)"
+      },
+      {
+        "command": "syncui.quickSync",
+        "title": "快速同步",
+        "category": "SyncUI",
+        "icon": "$(sync)"
+      },
+      {
+        "command": "syncui.toggleAutoSync",
+        "title": "切换保存自动同步",
+        "category": "SyncUI"
+      },
+      {
+        "command": "syncui.uploadFile",
+        "title": "上传到远程",
+        "category": "SyncUI",
+        "icon": "$(cloud-upload)"
+      },
+      {
+        "command": "syncui.selectProfile",
+        "title": "选择同步配置",
+        "category": "SyncUI"
+      },
+      {
+        "command": "syncui.createConfig",
+        "title": "创建配置文件",
+        "category": "SyncUI"
+      },
+      {
+        "command": "syncui.deployAgent",
+        "title": "部署 / 升级远端工具",
+        "category": "SyncUI"
+      },
+      {
+        "command": "syncui.disconnect",
+        "title": "断开连接",
+        "category": "SyncUI"
+      },
+      {
+        "command": "syncui.showLog",
+        "title": "显示日志",
+        "category": "SyncUI"
+      }
+    ],
+    "menus": {
+      "editor/title": [
+        {
+          "command": "syncui.quickSync",
+          "group": "navigation@90",
+          "when": "syncui.hasConfig"
+        },
+        {
+          "command": "syncui.openPanel",
+          "group": "navigation@91",
+          "when": "syncui.hasConfig"
+        }
+      ],
+      "explorer/context": [
+        {
+          "command": "syncui.uploadFile",
+          "group": "syncui@1",
+          "when": "syncui.hasConfig"
+        }
+      ],
+      "commandPalette": [
+        {
+          "command": "syncui.uploadFile",
+          "when": "syncui.hasConfig"
+        }
+      ]
+    },
+    "jsonValidation": [
+      {
+        "fileMatch": ".vscode/syncui.json",
+        "url": "./schemas/syncui.schema.json"
+      }
+    ]
+  },
+  "scripts": {
+    "build": "node esbuild.mjs",
+    "watch": "node esbuild.mjs --watch",
+    "typecheck": "tsc --noEmit",
+    "test": "tsc -p tsconfig.test.json && node --test out-test/test/",
+    "package": "vsce package --no-dependencies"
+  },
+  "devDependencies": {
+    "@types/node": "^20.0.0",
+    "@types/vscode": "^1.85.0",
+    "@vscode/vsce": "^3.0.0",
+    "esbuild": "^0.25.0",
+    "typescript": "^5.5.3"
+  }
+}

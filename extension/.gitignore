@@ -1,0 +1,8 @@
+node_modules/
+dist/
+out/
+out-test/
+media/
+bin/
+resources/
+*.vsix

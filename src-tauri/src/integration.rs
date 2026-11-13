@@ -1,11 +1,11 @@
 //! Opt-in integration executable. Requires an isolated localhost SSH fixture.
 use crate::{
-    coordinator::{self, Coordinator, RemoteEndpoint},
+    coordinator::{self, RemoteEndpoint},
     engine::CompareOptions,
     ssh,
 };
 use std::{fs, path::PathBuf, sync::atomic::AtomicBool};
-use tauri::{Listener, Manager};
+use tauri::Listener;
 pub fn run() -> Result<(), String> {
     let root = PathBuf::from(
         std::env::var("SYNCUI_SMOKE_ROOT")
@@ -17,11 +17,10 @@ pub fn run() -> Result<(), String> {
     context.config_mut().app.windows.clear();
     context.config_mut().identifier = "com.syncui.smoke".into();
     let app = tauri::Builder::default()
-        .manage(ssh::SshState::default())
-        .manage(Coordinator::default())
         .build(context)
         .map_err(|e| e.to_string())?;
-    let auth_app = app.handle().clone();
+    let host = crate::host::TauriHost::new(app.handle().clone());
+    let auth_app = host.clone();
     app.listen("ssh-auth-request", move |event| {
         let value: serde_json::Value = serde_json::from_str(event.payload()).unwrap();
         let id = value["id"].as_str().unwrap();
@@ -31,7 +30,7 @@ pub fn run() -> Result<(), String> {
             "fixture-passphrase"
         };
         if let Some(tx) = auth_app
-            .state::<ssh::SshState>()
+            .ssh()
             .pending
             .lock()
             .unwrap()
@@ -51,8 +50,8 @@ pub fn run() -> Result<(), String> {
         remember_password: false,
     };
     let c = ssh::connect(
-        app.handle(),
-        &app.state::<ssh::SshState>(),
+        &host,
+        host.ssh(),
         profile.clone(),
         None,
     )?;
@@ -64,7 +63,7 @@ pub fn run() -> Result<(), String> {
             .starts_with(root.to_str().unwrap()),
         "fixture must override HOME; never deploy to the real home"
     );
-    let info = ssh::deploy(app.handle(), &c)?;
+    let info = ssh::deploy(&host, &c)?;
     assert!(info.agent_ready && info.rsync_ready);
     println!("PASS: SSH authentication, host-key confirmation, deployment, version checks");
     let l = root.join("local");
@@ -96,8 +95,8 @@ pub fn run() -> Result<(), String> {
     };
     let cancel = AtomicBool::new(false);
     let compared = coordinator::compare(
-        app.handle(),
-        &app.state::<Coordinator>(),
+        &host,
+        host.coordinator(),
         l.to_string_lossy().into(),
         remote.clone(),
         options.clone(),
@@ -109,8 +108,8 @@ pub fn run() -> Result<(), String> {
         .chain(std::iter::once("remote-only".into()))
         .collect();
     let result = coordinator::sync(
-        app.handle(),
-        &app.state::<Coordinator>(),
+        &host,
+        host.coordinator(),
         compared.comparison_id.as_ref().unwrap(),
         selected,
         "skip".into(),
@@ -126,10 +125,10 @@ pub fn run() -> Result<(), String> {
         assert_eq!(fs::read(l.join(p)).unwrap(), fs::read(r.join(p)).unwrap());
     }
     println!("PASS: bidirectional rsync, exact selection, special filenames, byte accounting, single refresh");
-    let read = coordinator::read_pair(app.handle(), l.to_str().unwrap(), &remote, "remote-only")?;
+    let read = coordinator::read_pair(&host, l.to_str().unwrap(), &remote, "remote-only")?;
     coordinator::write(
-        app.handle(),
-        &app.state::<Coordinator>(),
+        &host,
+        host.coordinator(),
         l.to_str().unwrap(),
         &remote,
         "remote-only",
@@ -138,8 +137,8 @@ pub fn run() -> Result<(), String> {
         &read.remote_version,
     )?;
     assert!(coordinator::write(
-        app.handle(),
-        &app.state::<Coordinator>(),
+        &host,
+        host.coordinator(),
         l.to_str().unwrap(),
         &remote,
         "remote-only",
@@ -151,8 +150,8 @@ pub fn run() -> Result<(), String> {
     println!("PASS: remote text read/write and stale version protection");
     fs::remove_file(r.join("-option")).unwrap();
     let compared = coordinator::compare(
-        app.handle(),
-        &app.state::<Coordinator>(),
+        &host,
+        host.coordinator(),
         l.to_string_lossy().into(),
         remote.clone(),
         options.clone(),
@@ -160,8 +159,8 @@ pub fn run() -> Result<(), String> {
     )?;
     assert_eq!(compared.delete_local_count, 1);
     let result = coordinator::sync(
-        app.handle(),
-        &app.state::<Coordinator>(),
+        &host,
+        host.coordinator(),
         compared.comparison_id.as_ref().unwrap(),
         vec!["-option".into()],
         "skip".into(),
@@ -172,8 +171,8 @@ pub fn run() -> Result<(), String> {
     assert!(!l.join("-option").exists());
     println!("PASS: three-way deletion and baseline preservation");
     let compared = coordinator::compare(
-        app.handle(),
-        &app.state::<Coordinator>(),
+        &host,
+        host.coordinator(),
         l.to_string_lossy().into(),
         remote.clone(),
         options.clone(),
@@ -181,8 +180,8 @@ pub fn run() -> Result<(), String> {
     )?;
     fs::write(l.join("unselected"), "changed after compare").unwrap();
     let result = coordinator::sync(
-        app.handle(),
-        &app.state::<Coordinator>(),
+        &host,
+        host.coordinator(),
         compared.comparison_id.as_ref().unwrap(),
         vec!["unselected".into()],
         "skip".into(),
@@ -205,16 +204,16 @@ pub fn run() -> Result<(), String> {
     }
     fs::write(l.join("large.bin"), &data).unwrap();
     let compared = coordinator::compare(
-        app.handle(),
-        &app.state::<Coordinator>(),
+        &host,
+        host.coordinator(),
         l.to_string_lossy().into(),
         remote.clone(),
         options.clone(),
         &cancel,
     )?;
     let full = coordinator::sync(
-        app.handle(),
-        &app.state::<Coordinator>(),
+        &host,
+        host.coordinator(),
         compared.comparison_id.as_ref().unwrap(),
         vec!["large.bin".into()],
         "local".into(),
@@ -235,16 +234,16 @@ pub fn run() -> Result<(), String> {
     )
     .unwrap();
     let compared = coordinator::compare(
-        app.handle(),
-        &app.state::<Coordinator>(),
+        &host,
+        host.coordinator(),
         l.to_string_lossy().into(),
         remote.clone(),
         options.clone(),
         &cancel,
     )?;
     let delta = coordinator::sync(
-        app.handle(),
-        &app.state::<Coordinator>(),
+        &host,
+        host.coordinator(),
         compared.comparison_id.as_ref().unwrap(),
         vec!["large.bin".into()],
         "local".into(),
@@ -316,14 +315,14 @@ pub fn run() -> Result<(), String> {
     std::env::set_var("PATH", format!("{}:{previous_path}", wrapper.display()));
     fs::write(l.join("cancel.bin"), &data).unwrap();
     let compared = coordinator::compare(
-        app.handle(),
-        &app.state::<Coordinator>(),
+        &host,
+        host.coordinator(),
         l.to_string_lossy().into(),
         remote.clone(),
         options.clone(),
         &cancel,
     )?;
-    let baseline_path = app.state::<Coordinator>().sessions.lock().unwrap()
+    let baseline_path = host.coordinator().sessions.lock().unwrap()
         [compared.comparison_id.as_ref().unwrap()]
     .baseline_path
     .clone();
@@ -334,8 +333,8 @@ pub fn run() -> Result<(), String> {
             cancel.store(true, std::sync::atomic::Ordering::Relaxed);
         });
         let result = coordinator::sync(
-            app.handle(),
-            &app.state::<Coordinator>(),
+            &host,
+            host.coordinator(),
             compared.comparison_id.as_ref().unwrap(),
             vec!["cancel.bin".into()],
             "local".into(),
@@ -363,16 +362,16 @@ pub fn run() -> Result<(), String> {
         ..options.clone()
     };
     let compared = coordinator::compare(
-        app.handle(),
-        &app.state::<Coordinator>(),
+        &host,
+        host.coordinator(),
         l.to_string_lossy().into(),
         remote.clone(),
         pull,
         &cancel,
     )?;
     let failed = coordinator::sync(
-        app.handle(),
-        &app.state::<Coordinator>(),
+        &host,
+        host.coordinator(),
         compared.comparison_id.as_ref().unwrap(),
         vec!["large.bin".into(), "unselected".into()],
         "remote".into(),
@@ -400,8 +399,8 @@ pub fn run() -> Result<(), String> {
     encrypted_profile.id = "encrypted-key".into();
     encrypted_profile.identity_file = root.join("encrypted_key").to_string_lossy().into();
     let encrypted = ssh::connect(
-        app.handle(),
-        &app.state::<ssh::SshState>(),
+        &host,
+        host.ssh(),
         encrypted_profile,
         None,
     )?;
@@ -414,8 +413,8 @@ pub fn run() -> Result<(), String> {
         password_profile.auth = "password".into();
         password_profile.identity_file.clear();
         let connection = ssh::connect(
-            app.handle(),
-            &app.state::<ssh::SshState>(),
+            &host,
+            host.ssh(),
             password_profile,
             Some("incorrect-fixture-password".into()),
         )?;
@@ -433,7 +432,7 @@ pub fn run() -> Result<(), String> {
     fs::write(&agent, &original).unwrap();
     assert!(invalid.is_err());
     println!("PASS: interrupted agent protocol cannot produce a complete manifest");
-    let known = app.path().app_config_dir().unwrap().join("ssh_known_hosts");
+    let known = host.config_dir().unwrap().join("ssh_known_hosts");
     let original_known = fs::read_to_string(&known).unwrap();
     let other = fs::read_to_string(root.join("encrypted_key.pub")).unwrap();
     let replacement = other.split_whitespace().nth(1).unwrap();
@@ -449,8 +448,8 @@ pub fn run() -> Result<(), String> {
     let mut changed_profile = profile;
     changed_profile.id = "changed-host-key".into();
     let refused = ssh::connect(
-        app.handle(),
-        &app.state::<ssh::SshState>(),
+        &host,
+        host.ssh(),
         changed_profile,
         None,
     );
@@ -458,7 +457,7 @@ pub fn run() -> Result<(), String> {
     assert!(refused.is_err());
     println!("PASS: changed known host key is blocked without replacement");
 
-    app.state::<ssh::SshState>()
+    host.ssh()
         .connections
         .lock()
         .unwrap()

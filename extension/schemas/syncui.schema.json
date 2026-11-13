@@ -1,0 +1,156 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "SyncUI 同步配置",
+  "definitions": {
+    "profile": {
+      "type": "object",
+      "required": [
+        "host",
+        "remotePath"
+      ],
+      "properties": {
+        "name": {
+          "type": "string",
+          "description": "配置名称，多个配置时用于选择",
+          "default": "default"
+        },
+        "host": {
+          "type": "string",
+          "description": "主机 IP、域名或 ~/.ssh/config 中的别名"
+        },
+        "port": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 65535,
+          "default": 22
+        },
+        "username": {
+          "type": "string",
+          "description": "SSH 用户名，留空沿用 SSH 配置"
+        },
+        "password": {
+          "type": "string",
+          "description": "SSH 密码（明文保存，注意不要提交到 git）。留空则用密钥或弹窗输入"
+        },
+        "privateKeyPath": {
+          "type": "string",
+          "description": "私钥文件路径，支持 ~"
+        },
+        "passphrase": {
+          "type": "string",
+          "description": "私钥口令"
+        },
+        "localPath": {
+          "oneOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "array",
+              "items": {
+                "type": "string"
+              },
+              "minItems": 1
+            }
+          ],
+          "description": "本地目录，默认工作区根目录，可写相对路径。多个目录写成数组，与 remotePath 按顺序一一对应"
+        },
+        "remotePath": {
+          "oneOf": [
+            {
+              "type": "string",
+              "pattern": "^/"
+            },
+            {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "pattern": "^/"
+              },
+              "minItems": 1
+            }
+          ],
+          "description": "远端绝对路径。多个目录写成数组，与 localPath 按顺序一一对应"
+        },
+        "mode": {
+          "enum": [
+            "mirror",
+            "mirror_pull",
+            "twoway"
+          ],
+          "default": "mirror",
+          "markdownEnumDescriptions": [
+            "本地 → 远程（快速同步只上传）",
+            "远程 → 本地（快速同步只下载）",
+            "双向三方对比"
+          ]
+        },
+        "conflictPolicy": {
+          "enum": [
+            "newer",
+            "local",
+            "remote",
+            "skip"
+          ],
+          "default": "newer",
+          "description": "双向模式下冲突的处理方式；快速同步遇到 skip 会提示到对比窗口处理"
+        },
+        "autoSync": {
+          "type": "boolean",
+          "default": false,
+          "description": "保存文件时自动上传"
+        },
+        "uploadOnSave": {
+          "type": "boolean",
+          "description": "autoSync 的别名（autoSync 优先）"
+        },
+        "compareBeforeSync": {
+          "type": "boolean",
+          "default": true,
+          "description": "自动上传前检查远端是否被修改，若是则提示冲突而不覆盖"
+        },
+        "useHash": {
+          "type": "boolean",
+          "default": false,
+          "description": "大小相同但时间不同时用内容哈希判断"
+        },
+        "idleTimeout": {
+          "type": "integer",
+          "minimum": 0,
+          "default": 1800000,
+          "description": "SSH 空闲多少毫秒后断开，0 不断开"
+        },
+        "ignore": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "default": [
+            "**/.git/**",
+            "**/.vscode/**"
+          ],
+          "description": "忽略规则：名称（任意层级）、*.ext、a/b（从根起）、**/a/b；结尾的 /** 会被忽略"
+        },
+        "concurrency": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 32,
+          "default": 4,
+          "description": "本地/挂载模式的并发数；SSH 模式使用单个 rsync 批次"
+        }
+      }
+    }
+  },
+  "oneOf": [
+    {
+      "$ref": "#/definitions/profile"
+    },
+    {
+      "type": "array",
+      "items": {
+        "$ref": "#/definitions/profile"
+      },
+      "minItems": 1
+    }
+  ]
+}

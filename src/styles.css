@@ -1165,3 +1165,30 @@ body {
 }
 .ssh-fields input:focus, .ssh-fields select:focus { outline: 1px solid var(--accent); }
 .ssh-summary { overflow-wrap: anywhere; line-height: 1.6; color: var(--muted); font-size: 12px; }
+
+/* VS Code webview: follow the editor theme and drop desktop chrome. */
+body.vscode-light,
+body.vscode-dark,
+body.vscode-high-contrast {
+  --bg: var(--vscode-editor-background);
+  --panel: var(--vscode-sideBar-background, var(--vscode-editor-background));
+  --panel-2: var(--vscode-editorWidget-background);
+  --border: var(--vscode-panel-border, var(--vscode-widget-border, #2a313c));
+  --text: var(--vscode-foreground);
+  --muted: var(--vscode-descriptionForeground);
+  --accent: var(--vscode-button-background);
+  --accent-2: var(--vscode-button-hoverBackground);
+  font-family: var(--vscode-font-family);
+  font-size: var(--vscode-font-size);
+}
+body.vscode-light { color-scheme: light; }
+.host-bar {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.host-bar .brand { flex: 1; min-width: 0; }
+.host-bar .subtitle { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.host-state { font-size: 12px; color: var(--muted); }
+.host-state.on { color: var(--new); }
+.host-folder select { max-width: 46vw; }

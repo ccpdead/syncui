@@ -1,4 +1,4 @@
-import { invoke } from "@tauri-apps/api/core";
+import { invoke } from "./bridge";
 
 export type Action =
   | "upload"
@@ -205,3 +205,22 @@ export const sshAuthReply = (id: string, answer: string | null) => invoke<void>(
 export const browseSsh = (id: string, path: string) => invoke<RemoteDirectory>("browse_ssh", { id, path });
 
 export interface TaskEvent { taskId:string; phase:string; status:"running"|"complete"|"error"; error?:{code:string;message:string} }
+
+/** Workspace profile pushed by the VS Code extension (from .vscode/syncui.json). */
+export interface HostProfile {
+  name: string;
+  localPath: string;
+  remoteEndpoint: RemoteEndpoint;
+  label: string;
+  /** "local ⇄ remote" labels of every folder pair in the profile. */
+  folders: string[];
+  folderIndex: number;
+  mode: SyncMode;
+  conflictPolicy: ConflictPolicy;
+  useHash: boolean;
+  concurrency: number;
+  ignore: string[];
+  connected: boolean;
+  /** Ask the panel to run a compare as soon as it is ready. */
+  compareNow?: boolean;
+}

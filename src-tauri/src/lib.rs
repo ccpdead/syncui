@@ -1,11 +1,7 @@
-mod coordinator;
-mod credentials;
-mod diagnostics;
-mod engine;
+mod host;
 mod settings;
-mod snapshot;
-mod ssh;
-use coordinator::{Coordinator, RemoteEndpoint};
+pub use sync_app::{coordinator, credentials, diagnostics, engine, snapshot, ssh};
+use coordinator::RemoteEndpoint;
 use engine::{CompareOptions, CompareResult, SyncResult};
 use std::{
     path::PathBuf,
@@ -15,6 +11,7 @@ use std::{
     },
 };
 use sync_core::endpoint::Stamp;
+use sync_app::App;
 use tauri::{AppHandle, Manager, State};
 #[derive(Default)]
 struct TaskState {
@@ -45,9 +42,10 @@ async fn compare_dirs(
     let c = begin(&tasks.compare);
     let e = self::remote(remote, remote_endpoint);
     tauri::async_runtime::spawn_blocking(move || {
+        let app: App = app.state::<App>().inner().clone();
         let outcome = coordinator::compare(
             &app,
-            &app.state::<Coordinator>(),
+            app.coordinator(),
             local,
             e,
             options.unwrap_or_default(),
@@ -69,9 +67,10 @@ async fn sync_entries(
 ) -> Result<SyncResult, String> {
     let c = begin(&tasks.sync);
     tauri::async_runtime::spawn_blocking(move || {
+        let app: App = app.state::<App>().inner().clone();
         let outcome = coordinator::sync(
             &app,
-            &app.state::<Coordinator>(),
+            app.coordinator(),
             &comparison_id,
             selected_paths,
             conflict_policy,
@@ -113,6 +112,7 @@ async fn read_file_pair(
 ) -> Result<coordinator::TextPair, String> {
     let e = self::remote(remote, remote_endpoint);
     tauri::async_runtime::spawn_blocking(move || {
+        let app: App = app.state::<App>().inner().clone();
         coordinator::read_pair(&app, &local, &e, &rel_path)
     })
     .await
@@ -131,9 +131,10 @@ async fn write_file_text(
 ) -> Result<Stamp, String> {
     let e = self::remote(remote, remote_endpoint);
     tauri::async_runtime::spawn_blocking(move || {
+        let app: App = app.state::<App>().inner().clone();
         coordinator::write(
             &app,
-            &app.state::<Coordinator>(),
+            app.coordinator(),
             &local,
             &e,
             &rel_path,
@@ -156,6 +157,7 @@ async fn compare_one_entry(
 ) -> Result<Option<engine::DiffEntry>, String> {
     let e = self::remote(remote, remote_endpoint);
     tauri::async_runtime::spawn_blocking(move || {
+        let app: App = app.state::<App>().inner().clone();
         coordinator::compare_one(&app, &local, &e, &rel_path, &options.unwrap_or_default())
     })
     .await
@@ -194,13 +196,14 @@ async fn connect_ssh(
     password: Option<String>,
 ) -> Result<ssh::ConnectionInfo, String> {
     tauri::async_runtime::spawn_blocking(move || {
-        let state = app.state::<Coordinator>();
+        let app: App = app.state::<App>().inner().clone();
+        let state = app.coordinator();
         let _guard = state
             .lock
             .try_lock()
             .map_err(|_| "请先结束正在执行的目录任务")?;
         state.sessions.lock().unwrap().clear();
-        let c = ssh::connect(&app, &app.state::<ssh::SshState>(), profile, password)?;
+        let c = ssh::connect(&app, app.ssh(), profile, password)?;
         let i = c.info.lock().unwrap().clone();
         Ok(i)
     })
@@ -209,11 +212,11 @@ async fn connect_ssh(
 }
 #[tauri::command]
 fn ssh_auth_reply(
-    state: State<'_, ssh::SshState>,
+    app: State<'_, App>,
     id: String,
     answer: Option<String>,
 ) -> Result<(), String> {
-    state
+    app.ssh()
         .pending
         .lock()
         .unwrap()
@@ -224,13 +227,14 @@ fn ssh_auth_reply(
 }
 #[tauri::command]
 fn disconnect_ssh(app: AppHandle, id: String) -> Result<(), String> {
-    let state = app.state::<Coordinator>();
+    let app: App = app.state::<App>().inner().clone();
+    let state = app.coordinator();
     let _guard = state
         .lock
         .try_lock()
         .map_err(|_| "请先取消正在执行的任务")?;
     state.sessions.lock().unwrap().clear();
-    app.state::<ssh::SshState>()
+    app.ssh()
         .connections
         .lock()
         .unwrap()
@@ -240,10 +244,11 @@ fn disconnect_ssh(app: AppHandle, id: String) -> Result<(), String> {
 #[tauri::command]
 async fn deploy_ssh_agent(app: AppHandle, id: String) -> Result<ssh::ConnectionInfo, String> {
     tauri::async_runtime::spawn_blocking(move || {
-        let state = app.state::<Coordinator>();
+        let app: App = app.state::<App>().inner().clone();
+        let state = app.coordinator();
         let _guard = state.lock.try_lock().map_err(|_| "请等待目录任务结束")?;
         let c = app
-            .state::<ssh::SshState>()
+            .ssh()
             .connections
             .lock()
             .unwrap()
@@ -270,8 +275,9 @@ async fn browse_ssh(
     path: String,
 ) -> Result<sync_core::endpoint::Directory, String> {
     tauri::async_runtime::spawn_blocking(move || {
+        let app: App = app.state::<App>().inner().clone();
         let c = app
-            .state::<ssh::SshState>()
+            .ssh()
             .connections
             .lock()
             .unwrap()
@@ -310,8 +316,10 @@ pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .manage(TaskState::default())
-        .manage(Coordinator::default())
-        .manage(ssh::SshState::default())
+        .setup(|app| {
+            app.manage(host::TauriHost::new(app.handle().clone()));
+            Ok(())
+        })
         .invoke_handler(tauri::generate_handler![
             compare_dirs,
             sync_entries,
@@ -338,7 +346,8 @@ pub fn run() {
                 let tasks = app.state::<TaskState>();
                 cancel_compare(tasks.clone());
                 cancel_sync(tasks);
-                app.state::<ssh::SshState>()
+                app.state::<App>()
+                    .ssh()
                     .connections
                     .lock()
                     .unwrap()

@@ -64,7 +64,7 @@ Agent 使用 musl 静态链接，无远端运行时依赖。桌面仍需原项�
 
 ## 开发接口
 
-核心位于 `crates/sync-core`；工具位于 `crates/sync-tools`；桌面协调器、连接管理和凭据存储位于 `src-tauri/src/coordinator.rs`、`ssh.rs`、`credentials.rs`；前端类型集中在 `src/api.ts`。
+核心位于 `crates/sync-core`；工具位于 `crates/sync-tools`；协调器、连接管理和凭据存储位于 `crates/sync-app/src/coordinator.rs`、`ssh.rs`、`credentials.rs`，由桌面版（`src-tauri/src/host.rs`）和 VS Code 插件的 `syncui-daemon` 通过 `Host` trait 共用；前端类型集中在 `src/api.ts`，传输层在 `src/bridge.ts`。
 
 Agent `serve` 每次处理一个 JSON Lines 请求。请求含 `version`、`id`、`root`、`action`；响应含相同版本/ID、`event`、`data`。清单每 256 项发送 `entries`，以 `done` 结束；`error` 为失败。最大帧 40 MiB。客户端在接到结束帧前保持 stdin 打开，关闭 stdin 通知取消。stdout 只输出协议。
 

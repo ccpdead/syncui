@@ -13,6 +13,7 @@
 0.2 新增 Linux SSH 模式：远端 Agent 本地扫描，rsync 经 SSH 批量传输，支持密码/密钥认证、系统密钥环、一键部署、精确删除和远端文本编辑。原有挂载模式继续可用。
 
 - [SSH 使用、部署与开发说明](docs/SSH使用与部署.md)
+- [VS Code 插件：配置、快速同步与保存自动上传](extension/README.md)
 - [0.2 测试与性能报告](docs/SSH测试报告.md)
 
 ---

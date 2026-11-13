@@ -1,6 +1,5 @@
-import { isTauri } from "@tauri-apps/api/core";
+import { hasBackend as isTauri, listen } from "./bridge";
 import { useEffect, useState } from "react";
-import { listen } from "@tauri-apps/api/event";
 import { SshProfile, ConnectionInfo, RemoteDirectory, RemoteEndpoint, loadSshProfiles, saveSshProfiles, connectSsh, deploySshAgent, disconnectSsh, forgetSshPassword, browseSsh, sshAuthReply } from "./api";
 const fresh = (): SshProfile => ({ id: crypto.randomUUID(), name: "新服务器", host: "", user: "", port: null, identityFile: "", auth: "auto", rememberPassword: false });
 export function SshAuthDialog({onReady}:{onReady:(ready:boolean)=>void}) {

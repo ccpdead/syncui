@@ -2,8 +2,20 @@ import { defineConfig } from "vite";
 import react from "@vitejs/plugin-react";
 
 // Tauri expects a fixed dev server port and host.
-export default defineConfig({
+// `vite build --mode vscode` emits the webview bundle for the VS Code extension.
+export default defineConfig(({ mode }) => ({
   plugins: [react()],
+  ...(mode === "vscode"
+    ? {
+        base: "./",
+        build: {
+          outDir: "extension/media",
+          emptyOutDir: true,
+          chunkSizeWarningLimit: 2000,
+          rollupOptions: { output: { entryFileNames: "assets/index.js", assetFileNames: "assets/[name][extname]" } },
+        },
+      }
+    : {}),
   clearScreen: false,
   server: {
     port: 1420,
@@ -14,4 +26,4 @@ export default defineConfig({
       ignored: ["**/src-tauri/**"],
     },
   },
-});
+}));

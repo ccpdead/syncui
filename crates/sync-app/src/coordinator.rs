@@ -18,7 +18,7 @@ use std::{
     time::Instant,
 };
 use sync_core::endpoint::{self, Endpoint, Inventory, LocalEndpoint, Manifest, Stamp, TextFile};
-use tauri::{AppHandle, Emitter, Manager};
+use crate::host::{App, Emit};
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(tag = "kind", rename_all = "camelCase")]
@@ -48,11 +48,11 @@ pub struct Coordinator {
     pub sessions: Arc<Mutex<BTreeMap<String, Session>>>,
     pub lock: Arc<Mutex<()>>,
 }
-fn endpoint(app: &AppHandle, remote: &RemoteEndpoint) -> Result<Box<dyn Endpoint>, String> {
+fn endpoint(app: &App, remote: &RemoteEndpoint) -> Result<Box<dyn Endpoint>, String> {
     match remote {
         RemoteEndpoint::Filesystem { path } => Ok(Box::new(LocalEndpoint(PathBuf::from(path)))),
         RemoteEndpoint::Ssh { profile_id, path } => {
-            let s = app.state::<ssh::SshState>();
+            let s = app.ssh();
             let c = s
                 .connections
                 .lock()
@@ -71,10 +71,9 @@ fn endpoint(app: &AppHandle, remote: &RemoteEndpoint) -> Result<Box<dyn Endpoint
         }
     }
 }
-fn diagnostics(app: &AppHandle, kind: &str) -> Diagnostics {
+fn diagnostics(app: &App, kind: &str) -> Diagnostics {
     let dir = app
-        .path()
-        .app_config_dir()
+        .config_dir()
         .ok()
         .map(|p| p.join("diagnostics"));
     let a = app.clone();
@@ -82,14 +81,14 @@ fn diagnostics(app: &AppHandle, kind: &str) -> Diagnostics {
         let _ = a.emit("diagnostic-log", s);
     })
 }
-fn phase(app: &AppHandle, log: &Diagnostics, name: &str) {
+fn phase(app: &App, log: &Diagnostics, name: &str) {
     let _ = app.emit(
         "task-event",
         serde_json::json!({"taskId":log.id(),"phase":name,"status":"running"}),
     );
 }
 fn baseline_path(
-    app: &AppHandle,
+    app: &App,
     local: &str,
     remote: &RemoteEndpoint,
     canonical_remote: &str,
@@ -97,7 +96,7 @@ fn baseline_path(
     let identity = match remote {
         RemoteEndpoint::Filesystem { path } => format!("{local}\0{path}"),
         RemoteEndpoint::Ssh { profile_id, .. } => {
-            let s = app.state::<ssh::SshState>();
+            let s = app.ssh();
             let c = s
                 .connections
                 .lock()
@@ -113,8 +112,7 @@ fn baseline_path(
         }
     };
     Ok(app
-        .path()
-        .app_config_dir()
+        .config_dir()
         .map_err(|e| e.to_string())?
         .join("snapshots")
         .join(format!(
@@ -123,7 +121,7 @@ fn baseline_path(
         )))
 }
 fn inventory_pair(
-    app: &AppHandle,
+    app: &App,
     local: &str,
     remote: &RemoteEndpoint,
     options: &CompareOptions,
@@ -168,7 +166,7 @@ fn inventory_pair(
     Ok(result)
 }
 fn decisions(
-    app: &AppHandle,
+    app: &App,
     local: &Manifest,
     remote: &Manifest,
     e: &RemoteEndpoint,
@@ -214,7 +212,7 @@ fn decisions(
     ));
     Ok(result)
 }
-fn finish_event<T>(app: &AppHandle, log: &Diagnostics, phase: &str, result: &Result<T, String>) {
+fn finish_event<T>(app: &App, log: &Diagnostics, phase: &str, result: &Result<T, String>) {
     let error=result.as_ref().err().map(|e|serde_json::json!({"code":if e==crate::engine::CANCELLED {"cancelled"}else{"taskFailed"},"message":e}));
     if let Err(e) = result {
         log.log(format!("任务失败或取消：{e}"));
@@ -222,7 +220,7 @@ fn finish_event<T>(app: &AppHandle, log: &Diagnostics, phase: &str, result: &Res
     let _=app.emit("task-event",serde_json::json!({"taskId":log.id(),"phase":phase,"status":if error.is_some(){"error"}else{"complete"},"error":error}));
 }
 pub fn compare(
-    app: &AppHandle,
+    app: &App,
     state: &Coordinator,
     local: String,
     remote: RemoteEndpoint,
@@ -235,7 +233,7 @@ pub fn compare(
     result
 }
 pub fn sync(
-    app: &AppHandle,
+    app: &App,
     state: &Coordinator,
     id: &str,
     paths: Vec<String>,
@@ -249,7 +247,7 @@ pub fn sync(
     result
 }
 fn compare_impl(
-    app: &AppHandle,
+    app: &App,
     state: &Coordinator,
     local: String,
     remote: RemoteEndpoint,
@@ -416,7 +414,7 @@ fn op_success(
     }
 }
 fn rsync_batch(
-    app: &AppHandle,
+    app: &App,
     c: &Arc<ssh::Connection>,
     local: &str,
     remote: &str,
@@ -568,7 +566,7 @@ fn check_rsync_output(out: &ssh::Output, log: &Diagnostics) -> Result<(), String
     Ok(())
 }
 fn sync_impl(
-    app: &AppHandle,
+    app: &App,
     state: &Coordinator,
     id: &str,
     paths: Vec<String>,
@@ -638,7 +636,7 @@ fn sync_impl(
     }
     let connection = if let RemoteEndpoint::Ssh { profile_id, .. } = &s.endpoint {
         Some(
-            app.state::<ssh::SshState>()
+            app.ssh()
                 .connections
                 .lock()
                 .unwrap()
@@ -943,15 +941,12 @@ fn sync_impl(
     log.log(format!("同步整体结束：wall={:.2}s transfer_phase={:.2}s uploaded={} downloaded={} failed={} needs_recompare={} bytes={} logical_bytes={}",started.elapsed().as_secs_f64(),result.elapsed_seconds,result.uploaded,result.downloaded,result.failed,result.needs_recompare,result.bytes_copied,result.logical_bytes));
     Ok(result)
 }
-pub fn compare_one(
-    app: &AppHandle,
+fn canonical_roots(
+    app: &App,
     local: &str,
     remote: &RemoteEndpoint,
-    path: &str,
-    options: &CompareOptions,
-) -> Result<Option<crate::engine::DiffEntry>, String> {
-    endpoint::validate_rel(path)?;
-    let cancel = AtomicBool::new(false);
+    cancel: &AtomicBool,
+) -> Result<(String, String), String> {
     let local_root = endpoint::canonical_root(Path::new(local))?
         .to_str()
         .ok_or("非 UTF-8 路径")?
@@ -963,7 +958,7 @@ pub fn compare_one(
             .to_owned(),
         RemoteEndpoint::Ssh { profile_id, path } => {
             let c = app
-                .state::<ssh::SshState>()
+                .ssh()
                 .connections
                 .lock()
                 .unwrap()
@@ -973,7 +968,7 @@ pub fn compare_one(
             c.request(
                 path,
                 sync_core::protocol::Operation::Hello,
-                &cancel,
+                cancel,
                 &mut |_| {},
             )?["root"]
                 .as_str()
@@ -981,19 +976,33 @@ pub fn compare_one(
                 .to_owned()
         }
     };
-    let l = LocalEndpoint(local_root.clone().into());
-    let r = endpoint(app, remote)?;
-    let (ls, rs) = stats_pair(&l, r.as_ref(), &[path.to_owned()], &cancel)?;
-    let make = |root, stats: BTreeMap<String, Option<Stamp>>| Manifest {
+    Ok((local_root, remote_root))
+}
+fn manifest_from(root: String, stats: BTreeMap<String, Option<Stamp>>) -> Manifest {
+    Manifest {
         root,
         files: stats
             .into_iter()
             .filter_map(|(p, s)| s.map(|s| (p, s)))
             .collect(),
         ..Manifest::default()
-    };
-    let lm = make(local_root.clone(), ls);
-    let rm = make(remote_root.clone(), rs);
+    }
+}
+pub fn compare_one(
+    app: &App,
+    local: &str,
+    remote: &RemoteEndpoint,
+    path: &str,
+    options: &CompareOptions,
+) -> Result<Option<crate::engine::DiffEntry>, String> {
+    endpoint::validate_rel(path)?;
+    let cancel = AtomicBool::new(false);
+    let (local_root, remote_root) = canonical_roots(app, local, remote, &cancel)?;
+    let l = LocalEndpoint(local_root.clone().into());
+    let r = endpoint(app, remote)?;
+    let (ls, rs) = stats_pair(&l, r.as_ref(), &[path.to_owned()], &cancel)?;
+    let lm = manifest_from(local_root.clone(), ls);
+    let rm = manifest_from(remote_root.clone(), rs);
     let baseline_local = if matches!(remote, RemoteEndpoint::Filesystem { .. }) {
         local
     } else {
@@ -1026,6 +1035,191 @@ pub fn compare_one(
     }
     Ok(diff.entries.into_iter().next())
 }
+#[derive(Serialize, Default, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct UploadResult {
+    pub uploaded: Vec<String>,
+    pub unchanged: Vec<String>,
+    /// Remote changed since the last sync (or is newer when no baseline exists).
+    pub conflicts: Vec<crate::engine::DiffEntry>,
+    pub missing: Vec<String>,
+    pub bytes_copied: u64,
+    pub errors: Vec<String>,
+}
+/// Upload individual local files (save-triggered sync) without a full scan.
+/// With `check_remote`, a path whose remote side changed independently is
+/// reported as a conflict instead of being overwritten.
+pub fn upload_paths(
+    app: &App,
+    local: &str,
+    remote: &RemoteEndpoint,
+    paths: Vec<String>,
+    options: &CompareOptions,
+    check_remote: bool,
+    cancel: &AtomicBool,
+) -> Result<UploadResult, String> {
+    let log = diagnostics(app, "upload");
+    let result = upload_paths_impl(app, local, remote, paths, options, check_remote, cancel, &log);
+    finish_event(app, &log, "upload", &result);
+    result
+}
+fn upload_paths_impl(
+    app: &App,
+    local: &str,
+    remote: &RemoteEndpoint,
+    paths: Vec<String>,
+    options: &CompareOptions,
+    check_remote: bool,
+    cancel: &AtomicBool,
+    log: &Diagnostics,
+) -> Result<UploadResult, String> {
+    let state = app.coordinator();
+    let _guard = state.lock.lock().map_err(|_| "任务锁异常")?;
+    let mut out = UploadResult::default();
+    let mut unique = BTreeSet::new();
+    let paths: Vec<String> = paths
+        .into_iter()
+        .filter(|p| !crate::engine::is_ignored(p, &options.ignore) && unique.insert(p.clone()))
+        .collect();
+    for p in &paths {
+        endpoint::validate_rel(p)?;
+    }
+    if paths.is_empty() {
+        return Ok(out);
+    }
+    let started = Instant::now();
+    let (local_root, remote_root) = canonical_roots(app, local, remote, cancel)?;
+    let l = LocalEndpoint(local_root.clone().into());
+    let r = endpoint(app, remote)?;
+    let (ls, rs) = stats_pair(&l, r.as_ref(), &paths, cancel)?;
+    let lm = manifest_from(local_root.clone(), ls.clone());
+    let rm = manifest_from(remote_root.clone(), rs.clone());
+    let baseline_local = if matches!(remote, RemoteEndpoint::Filesystem { .. }) {
+        local
+    } else {
+        &local_root
+    };
+    let bpath = baseline_path(app, baseline_local, remote, &remote_root)?;
+    let full_baseline = load_baseline(&bpath)?;
+    let mut baseline = full_baseline.clone();
+    baseline.files.retain(|p, _| unique.contains(p));
+    let decide = CompareOptions {
+        mode: if check_remote { "twoway" } else { "mirror" }.into(),
+        ..options.clone()
+    };
+    let diff = decisions(app, &lm, &rm, remote, &decide, &baseline, cancel, log)?;
+    let by_path: BTreeMap<_, _> = diff.entries.iter().map(|e| (e.rel_path.clone(), e)).collect();
+    let mut ops = vec![];
+    for p in &paths {
+        if !lm.files.contains_key(p) {
+            out.missing.push(p.clone());
+            continue;
+        }
+        match by_path.get(p) {
+            None => out.unchanged.push(p.clone()),
+            Some(e) if e.action == Action::Upload => ops.push(SyncOp {
+                rel_path: p.clone(),
+                op: "upload".into(),
+            }),
+            Some(e) if e.action == Action::Same => out.unchanged.push(p.clone()),
+            // Without sync history only timestamps can tell which side is newer.
+            Some(e)
+                if e.action == Action::Conflict
+                    && !baseline.files.contains_key(p)
+                    && e.newer.as_deref() == Some("local") =>
+            {
+                ops.push(SyncOp {
+                    rel_path: p.clone(),
+                    op: "upload".into(),
+                })
+            }
+            Some(e) => out.conflicts.push((*e).clone()),
+        }
+    }
+    log.log(format!(
+        "保存上传：paths={} upload={} conflicts={} unchanged={} missing={}",
+        paths.len(),
+        ops.len(),
+        out.conflicts.len(),
+        out.unchanged.len(),
+        out.missing.len()
+    ));
+    if ops.is_empty() {
+        return Ok(out);
+    }
+    let names: Vec<_> = ops.iter().map(|o| o.rel_path.clone()).collect();
+    let transfer = match remote {
+        RemoteEndpoint::Ssh { profile_id, .. } => {
+            let c = app
+                .ssh()
+                .connections
+                .lock()
+                .unwrap()
+                .get(profile_id)
+                .cloned()
+                .ok_or("SSH 已断开")?;
+            let before = c.bytes.load(Ordering::Relaxed);
+            rsync_batch(
+                app, &c, &local_root, &remote_root, &names, true, cancel, log, 0, 0, started,
+            )
+            .map(|_| c.bytes.load(Ordering::Relaxed).saturating_sub(before))
+        }
+        RemoteEndpoint::Filesystem { .. } => {
+            let partial = crate::engine::apply_ops_with_diagnostics(
+                Path::new(&local_root),
+                Path::new(&remote_root),
+                &ops,
+                1,
+                cancel,
+                &|_| {},
+                &|_| {},
+                log,
+            );
+            if partial.failed > 0 || partial.cancelled {
+                Err(partial.errors.join("; "))
+            } else {
+                Ok(partial.bytes_copied)
+            }
+        }
+    };
+    match transfer {
+        Ok(b) => out.bytes_copied = b,
+        Err(e) => {
+            out.errors.push(e);
+            return Ok(out);
+        }
+    }
+    let (al, ar) = stats_pair(&l, r.as_ref(), &names, cancel)?;
+    let mut done = vec![];
+    for op in ops {
+        let p = &op.rel_path;
+        if op_success(
+            &op,
+            ls.get(p).and_then(Option::as_ref),
+            rs.get(p).and_then(Option::as_ref),
+            al.get(p).and_then(Option::as_ref),
+            ar.get(p).and_then(Option::as_ref),
+        ) {
+            out.uploaded.push(p.clone());
+            done.push(op);
+        } else {
+            out.errors.push(format!("上传后复核失败: {p:?}"));
+        }
+    }
+    let nl = manifest_from(local_root, al);
+    let nr = manifest_from(remote_root, ar);
+    let merged = endpoint::merge_baseline(&full_baseline, &nl, &nr, &done);
+    atomic_baseline(&bpath, &merged)?;
+    // Remote content changed: older comparison plans would carry a stale baseline.
+    state.sessions.lock().unwrap().clear();
+    log.log(format!(
+        "保存上传完成：uploaded={} bytes={} elapsed={:.2}ms",
+        out.uploaded.len(),
+        out.bytes_copied,
+        started.elapsed().as_secs_f64() * 1000.
+    ));
+    Ok(out)
+}
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TextPair {
@@ -1036,7 +1230,7 @@ pub struct TextPair {
     pub remote_version: Option<Stamp>,
 }
 pub fn read_pair(
-    app: &AppHandle,
+    app: &App,
     local: &str,
     remote: &RemoteEndpoint,
     p: &str,
@@ -1060,7 +1254,7 @@ pub fn read_pair(
     })
 }
 pub fn write(
-    app: &AppHandle,
+    app: &App,
     state: &Coordinator,
     local: &str,
     remote: &RemoteEndpoint,

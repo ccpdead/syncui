@@ -19,6 +19,7 @@ tauri-build = { version = "2", features = [] }
 
 [dependencies]
 sync-core = { path = "../crates/sync-core" }
+sync-app = { path = "../crates/sync-app" }
 libc = "0.2"
 sha2 = "0.10"
 flate2 = "1"

@@ -18,7 +18,7 @@ use sync_core::{
     endpoint::{self, Endpoint, Inventory, Manifest, Stamp, TextFile},
     protocol::{self, Frame, Operation, Request},
 };
-use tauri::{AppHandle, Emitter, Manager};
+use crate::host::{App, Emit};
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
@@ -91,28 +91,10 @@ fn validate(p: &SshProfile) -> Result<(), String> {
     }
     Ok(())
 }
-fn resource(app: &AppHandle, name: &str) -> Result<PathBuf, String> {
-    let archive = format!("{name}.gz");
-    let dev = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("resources")
-        .join(&archive);
-    let packaged = app
-        .path()
-        .resource_dir()
-        .map_err(|e| e.to_string())?
-        .join("resources")
-        .join(&archive);
-    if packaged.is_file() {
-        Ok(packaged)
-    } else if cfg!(debug_assertions) && dev.is_file() {
-        Ok(dev)
-    } else {
-        Err(format!(
-            "安装包缺少 {name}；开发环境请运行 scripts/build-tools.sh"
-        ))
-    }
+fn resource(app: &App, name: &str) -> Result<PathBuf, String> {
+    app.resource(&format!("{name}.gz"))
 }
-fn resource_bytes(app: &AppHandle, name: &str) -> Result<Vec<u8>, String> {
+fn resource_bytes(app: &App, name: &str) -> Result<Vec<u8>, String> {
     let path = resource(app, name)?;
     let archive = fs::File::open(path).map_err(|e| format!("无法读取 {name}: {e}"))?;
     let mut bytes = Vec::new();
@@ -513,7 +495,7 @@ impl Connection {
     }
 }
 pub fn connect(
-    app: &AppHandle,
+    app: &App,
     state: &SshState,
     profile: SshProfile,
     password: Option<String>,
@@ -521,8 +503,7 @@ pub fn connect(
     validate(&profile)?;
     let handle = app.clone();
     let dir = app
-        .path()
-        .app_config_dir()
+        .config_dir()
         .ok()
         .map(|p| p.join("diagnostics"));
     let log = crate::diagnostics::Diagnostics::new_for_version(
@@ -564,8 +545,7 @@ pub fn connect(
     let listener = UnixListener::bind(&socket).map_err(|e| e.to_string())?;
     listener.set_nonblocking(true).map_err(|e| e.to_string())?;
     let known = app
-        .path()
-        .app_config_dir()
+        .config_dir()
         .map_err(|e| e.to_string())?
         .join("ssh_known_hosts");
     fs::create_dir_all(known.parent().unwrap()).map_err(|e| e.to_string())?;
@@ -863,7 +843,7 @@ pub fn connect(
             break;
         };
         if let Err(reason) = c.ensure_alive() {
-            let state = monitor_app.state::<SshState>();
+            let state = monitor_app.ssh();
             let removed = {
                 let mut connections = state.connections.lock().unwrap();
                 if connections
@@ -878,7 +858,7 @@ pub fn connect(
             };
             if removed {
                 monitor_app
-                    .state::<crate::coordinator::Coordinator>()
+                    .coordinator()
                     .sessions
                     .lock()
                     .unwrap()
@@ -906,7 +886,7 @@ pub fn rsync_version_ok(text: &str) -> bool {
         })
         .unwrap_or(false)
 }
-pub fn deploy(app: &AppHandle, c: &Connection) -> Result<ConnectionInfo, String> {
+pub fn deploy(app: &App, c: &Connection) -> Result<ConnectionInfo, String> {
     use sha2::{Digest, Sha256};
     let arch = c.info.lock().unwrap().arch.clone();
     let target = match arch.as_str() {

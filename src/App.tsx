@@ -1,7 +1,7 @@
 import { isTauri } from "@tauri-apps/api/core";
 import { useEffect, useMemo, useRef, useState, useCallback, forwardRef } from "react";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
-import { listen } from "@tauri-apps/api/event";
+import { listen, inVsCode, postToHost } from "./bridge";
 import { open } from "@tauri-apps/plugin-dialog";
 import {
   compareDirs,
@@ -20,6 +20,7 @@ import {
   SyncMode,
   ConflictPolicy,
   RemoteEndpoint,
+  HostProfile,
 } from "./api";
 import SshConnection, { SshAuthDialog } from "./SshConnection";
 import DiffDrawer from "./DiffDrawer";
@@ -122,6 +123,13 @@ export default function App() {
   const [concurrency, setConcurrency] = useState(4);
   const [ignoreText, setIgnoreText] = useState(DEFAULT_IGNORE);
   const [settingsReady, setSettingsReady] = useState(false);
+  const [hostProfile, setHostProfile] = useState<HostProfile | null>(null);
+  const compareRequestRef = useRef(false);
+  const [, setCompareTick] = useState(0);
+  const requestCompare = () => {
+    compareRequestRef.current = true;
+    setCompareTick((n) => n + 1);
+  };
 
   const [result, setResult] = useState<CompareResult | null>(null);
   const [selected, setSelected] = useState<Set<string>>(new Set());
@@ -163,6 +171,46 @@ export default function App() {
 
   // Restore prefs from ~/.config/com.syncui.app/settings.json on startup.
   useEffect(() => {
+    if (!inVsCode) return;
+    let off: (() => void) | undefined;
+    void listen<HostProfile>("host-profile", (e) => {
+      const p = e.payload;
+      setHostProfile(p);
+      setLocalPath(p.localPath);
+      if (p.remoteEndpoint.kind === "ssh") {
+        setSshEndpoint(p.remoteEndpoint);
+        setRemoteKind("ssh");
+      } else {
+        setRemotePath(p.remoteEndpoint.path);
+        setRemoteKind("filesystem");
+      }
+      setSshReady(p.connected);
+      setMode(p.mode);
+      setConflictPolicy(p.conflictPolicy);
+      setUseHash(p.useHash);
+      setConcurrency(Math.max(1, Math.min(32, p.concurrency)));
+      setIgnoreText(p.ignore.join(", "));
+      setSettingsReady(true);
+      if (p.compareNow) requestCompare();
+    }).then((fn) => {
+      off = fn;
+      postToHost("ready");
+    });
+    let offConnection: (() => void) | undefined;
+    void listen<{ connected: boolean }>("host-connection", (e) => setSshReady(e.payload.connected)).then(
+      (fn) => (offConnection = fn)
+    );
+    let offCompare: (() => void) | undefined;
+    void listen("host-compare", requestCompare).then((fn) => (offCompare = fn));
+    return () => {
+      off?.();
+      offConnection?.();
+      offCompare?.();
+    };
+  }, []);
+
+  useEffect(() => {
+    if (inVsCode) return;
     let cancelled = false;
     loadSettings()
       .then((s) => {
@@ -202,7 +250,7 @@ export default function App() {
 
   // Debounced persist whenever prefs change (after initial load).
   useEffect(() => {
-    if (!settingsReady) return;
+    if (!settingsReady || inVsCode) return;
     const timer = window.setTimeout(() => {
       saveSettings({
         mode,
@@ -438,6 +486,14 @@ export default function App() {
     }
   };
 
+  // The extension asks for a compare (e.g. quick sync found deletions to review).
+  useEffect(() => {
+    if (!compareRequestRef.current || !settingsReady || comparing || syncing) return;
+    if (remoteKind === "ssh" && !sshReady) return;
+    compareRequestRef.current = false;
+    void runCompare();
+  });
+
   const requestCancel = (kind: "compare" | "sync") => {
     setCancelling(true);
     (kind === "compare" ? cancelCompare() : cancelSync()).catch((e) => setError(String(e)));
@@ -564,6 +620,7 @@ export default function App() {
         `删本地${res.deletedLocal} 跳过${res.skipped} 失败${res.failed}，` +
         `已传输 ${formatTransferAmount(res.bytesCopied)}，平均速度 ${formatTransferAmount(averageSpeed)}/s`;
       pushLog(`同步结束：${summary}，文件完成量 ${formatTransferAmount(res.logicalBytes)}`);
+      postToHost("synced", { summary });
       const needsRecompare = res.needsRecompare || res.cancelled || res.failed > 0 || !res.refreshed;
       if (needsRecompare) {
         setResult((prev) => {
@@ -636,6 +693,36 @@ export default function App() {
 
   return (
     <div className="app">
+      {inVsCode ? (
+        <header className="topbar host-bar">
+          <div className="brand">
+            <span className="logo">⇄</span> SyncUI
+            <span className="subtitle">
+              {hostProfile ? `${hostProfile.name} · ${hostProfile.label}` : "正在读取 .vscode/syncui.json…"}
+            </span>
+          </div>
+          {hostProfile && (
+            <label className="opt host-folder">
+              目录
+              <select
+                disabled={comparing || syncing || hostProfile.folders.length < 2}
+                value={hostProfile.folderIndex}
+                onChange={(e) => postToHost("selectFolder", { index: Number(e.target.value) })}
+              >
+                {hostProfile.folders.map((label, i) => (
+                  <option key={i} value={i}>{label}</option>
+                ))}
+              </select>
+            </label>
+          )}
+          <span className={`host-state ${sshReady ? "on" : ""}`}>{sshReady ? "已连接" : "未连接"}</span>
+          <button className="btn" disabled={comparing || syncing} onClick={() => postToHost("connect")}>
+            {sshReady ? "重新连接" : "连接"}
+          </button>
+          <button className="btn" onClick={() => postToHost("openConfig")}>编辑配置</button>
+        </header>
+      ) : (
+      <>
       <header className="topbar">
         <div className="brand">
           <span className="logo">⇄</span> SyncUI
@@ -668,6 +755,8 @@ export default function App() {
           onClear={() => setRemotePath("")}
         />}
       </section>
+      </>
+      )}
 
       <section className="controls">
         <label className="opt">

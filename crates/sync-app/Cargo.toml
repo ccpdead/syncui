@@ -1,0 +1,20 @@
+[package]
+name = "sync-app"
+version = "0.2.5"
+edition = "2021"
+description = "Host-independent SyncUI coordinator, SSH transport and the VS Code daemon"
+
+[dependencies]
+sync-core = { path = "../sync-core" }
+libc = "0.2"
+sha2 = "0.10"
+flate2 = "1"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+blake3 = { version = "1", features = ["pure"] }
+
+[profile.release]
+panic = "abort"
+strip = true
+opt-level = "s"
+lto = "thin"

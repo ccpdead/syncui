@@ -12,6 +12,7 @@ import {
   WriteSide,
   RemoteEndpoint,
 } from "./api";
+import { inVsCode, postToHost } from "./bridge";
 
 type ViewMode = "side" | "unified";
 
@@ -259,6 +260,16 @@ export default function DiffDrawer({
           >
             {saving === "remote" ? "保存中…" : "保存远程"}
           </button>
+          {inVsCode && (
+            <button
+              type="button"
+              className="btn"
+              title="用 VS Code 的差异编辑器打开（远程为只读快照）"
+              onClick={() => postToHost("openDiff", { relPath: entry.relPath })}
+            >
+              VS Code 对比
+            </button>
+          )}
           <button type="button" className="btn" onClick={onClose}>
             关闭
           </button>
