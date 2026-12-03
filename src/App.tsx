@@ -110,9 +110,22 @@ function entryToOp(e: DiffEntry, policy: ConflictPolicy): Op | null {
 
 export default function App() {
   const [localPath, setLocalPath] = useState("");
+  const [profileLocalPaths, setProfileLocalPaths] = useState<Record<string, string>>({});
   const [remotePath, setRemotePath] = useState("");
   const [sshEndpoint, setSshEndpoint] = useState<Extract<RemoteEndpoint,{kind:"ssh"}>>({kind:"ssh",profileId:"",path:""});
   const [remoteKind, setRemoteKind] = useState<"filesystem"|"ssh">("filesystem");
+  // Desktop SSH mode binds the local directory to the selected profile; null = the shared `localPath`.
+  const localProfileId = !inVsCode && remoteKind === "ssh" ? sshEndpoint.profileId : null;
+  const effectiveLocalPath = localProfileId === null ? localPath : profileLocalPaths[localProfileId] ?? "";
+  const bindLocalPath = useCallback((profileId: string | null, path: string) => {
+    if (profileId === null) { setLocalPath(path); return; }
+    if (!profileId) return;
+    setProfileLocalPaths((prev) => {
+      const next = { ...prev };
+      if (path) next[profileId] = path; else delete next[profileId];
+      return next;
+    });
+  }, []);
   const [sshReady, setSshReady] = useState(false);
   const [sshAuthReady, setSshAuthReady] = useState(false);
   const remoteEndpoint = useMemo<RemoteEndpoint>(() => remoteKind === "ssh" ? sshEndpoint : {kind:"filesystem",path:remotePath}, [remoteKind, sshEndpoint, remotePath]);
@@ -234,6 +247,7 @@ export default function App() {
           setIgnoreText(s.ignoreText);
         }
         if (s.localPath) setLocalPath(s.localPath);
+        setProfileLocalPaths(s.localPathsByProfileId ?? {});
         if (s.remotePath) setRemotePath(s.remotePath);
         if (s.remoteEndpoint?.kind === "ssh") { setSshEndpoint(s.remoteEndpoint); setRemoteKind("ssh"); }
       })
@@ -261,6 +275,7 @@ export default function App() {
         localPath,
         remotePath,
         remoteEndpoint,
+        localPathsByProfileId: profileLocalPaths,
       }).catch(() => {
         /* ignore write errors in UI */
       });
@@ -276,9 +291,10 @@ export default function App() {
     localPath,
     remotePath,
     remoteEndpoint,
+    profileLocalPaths,
   ]);
 
-  useEffect(() => { setResult(null); setSelected(new Set()); setDiffEntry(null); }, [localPath, remoteEndpoint, mode, useHash, ignoreText]);
+  useEffect(() => { setResult(null); setSelected(new Set()); setDiffEntry(null); }, [effectiveLocalPath, remoteEndpoint, mode, useHash, ignoreText]);
 
   // A disconnected endpoint invalidates the plan, but its last diff remains useful.
   useEffect(() => {
@@ -333,7 +349,7 @@ export default function App() {
           const side = sideAtPosition(p.position.x, p.position.y);
           setDragOver(null);
           if (side && p.paths.length > 0) {
-            if (side === "local") setLocalPath(p.paths[0]);
+            if (side === "local") bindLocalPath(localProfileId, p.paths[0]);
             else if (remoteKind === "filesystem") setRemotePath(p.paths[0]);
           }
         } else {
@@ -344,7 +360,7 @@ export default function App() {
     return () => {
       if (unlisten) unlisten();
     };
-  }, [sideAtPosition, comparing, syncing, remoteKind]);
+  }, [sideAtPosition, comparing, syncing, remoteKind, localProfileId, bindLocalPath]);
 
   useEffect(() => {
     if (!isTauri()) return;
@@ -425,9 +441,10 @@ export default function App() {
   }, [splitting]);
 
   const browse = async (side: Side) => {
+    const profileId = localProfileId;
     const picked = await open({ directory: true, multiple: false });
     if (typeof picked === "string") {
-      if (side === "local") setLocalPath(picked);
+      if (side === "local") bindLocalPath(profileId, picked);
       else setRemotePath(picked);
     }
   };
@@ -446,7 +463,7 @@ export default function App() {
 
   const runCompare = async (reason: "manual" | "after-sync" = "manual") => {
     setError(null);
-    if (!localPath || !effectiveRemotePath || (remoteKind === "ssh" && !sshReady)) {
+    if (!effectiveLocalPath || !effectiveRemotePath || (remoteKind === "ssh" && !sshReady)) {
       setError("请先指定本地目录和远程/挂载目录。");
       return;
     }
@@ -460,7 +477,7 @@ export default function App() {
     const compareStarted = performance.now();
     pushLog(`[诊断/前端] 开始${reason === "after-sync" ? "同步后自动" : "手动"}对比：mode=${mode} hash=${useHash}，忽略规则=${ignoreList.length}项`);
     try {
-      const res = await compareDirs(localPath, effectiveRemotePath, {
+      const res = await compareDirs(effectiveLocalPath, effectiveRemotePath, {
         useHash,
         ignore: ignoreList,
         mode,
@@ -738,10 +755,10 @@ export default function App() {
           disabled={comparing || syncing}
           title="本地目录"
           hint="拖入文件夹，或点击浏览"
-          path={localPath}
+          path={effectiveLocalPath}
           active={dragOver === "local"}
           onBrowse={() => browse("local")}
-          onClear={() => setLocalPath("")}
+          onClear={() => bindLocalPath(localProfileId, "")}
         />
         <div className="arrow">{arrowGlyph}</div>
         {remoteKind === "ssh" ? <SshConnection authReady={sshAuthReady} endpoint={sshEndpoint} onChange={setSshEndpoint} onReady={setSshReady} disabled={comparing||syncing}/> : <DropZone
@@ -969,7 +986,7 @@ export default function App() {
                   key={diffEntry.relPath}
                   embedded
                   entry={diffEntry}
-                  localRoot={localPath}
+                  localRoot={effectiveLocalPath}
                   remoteRoot={effectiveRemotePath}
                   remoteEndpoint={remoteEndpoint}
                   disabled={syncing||comparing}

@@ -49,8 +49,11 @@ export interface AppSettings {
   useHash: boolean;
   concurrency: number;
   ignoreText: string;
+  /** Local directory for the mount mode (SSH profiles use `localPathsByProfileId`). */
   localPath: string;
   remotePath: string;
+  /** SSH profile id → bound local directory. */
+  localPathsByProfileId?: Record<string, string>;
 }
 
 /** A concrete operation sent to the backend. */

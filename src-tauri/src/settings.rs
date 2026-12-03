@@ -2,6 +2,8 @@
 //! (Linux: `~/.config/com.syncui.app/settings.json`).
 
 use serde::{Deserialize, Serialize};
+use crate::coordinator::RemoteEndpoint;
+use std::collections::HashMap;
 use std::fs;
 use std::path::PathBuf;
 use tauri::{AppHandle, Manager};
@@ -27,6 +29,9 @@ pub struct AppSettings {
     pub local_path: String,
     #[serde(default)]
     pub remote_path: String,
+    /// SSH profile id → local directory. `None` only for files written before this field existed.
+    #[serde(default)]
+    pub local_paths_by_profile_id: Option<HashMap<String, String>>,
 }
 
 fn default_mode() -> String {
@@ -56,7 +61,24 @@ impl Default for AppSettings {
             ignore_text: default_ignore(),
             local_path: String::new(),
             remote_path: String::new(),
+            local_paths_by_profile_id: None,
         }
+    }
+}
+
+impl AppSettings {
+    /// Files without the per-profile map bind the old `local_path` to the last SSH profile, if any.
+    fn migrated(mut self) -> Self {
+        if self.local_paths_by_profile_id.is_none() {
+            let mut paths = HashMap::new();
+            if let Some(RemoteEndpoint::Ssh { profile_id, .. }) = &self.remote_endpoint {
+                if !profile_id.is_empty() && !self.local_path.is_empty() {
+                    paths.insert(profile_id.clone(), self.local_path.clone());
+                }
+            }
+            self.local_paths_by_profile_id = Some(paths);
+        }
+        self
     }
 }
 
@@ -71,12 +93,13 @@ fn settings_path(app: &AppHandle) -> Result<PathBuf, String> {
 /// Load settings; missing or corrupt file → defaults.
 pub fn load(app: &AppHandle) -> AppSettings {
     let Ok(path) = settings_path(app) else {
-        return AppSettings::default();
+        return AppSettings::default().migrated();
     };
     fs::read_to_string(&path)
         .ok()
-        .and_then(|s| serde_json::from_str(&s).ok())
+        .and_then(|s| serde_json::from_str::<AppSettings>(&s).ok())
         .unwrap_or_default()
+        .migrated()
 }
 
 /// Persist settings to disk (creates parent dirs as needed).
